@@ -16,10 +16,26 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TDECK_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD="$SCRIPT_DIR/firmware_build"
+PORT="auto"
+
+for arg in "$@"; do
+    case "$arg" in
+        --pro)
+            BUILD="$BUILD/pro"
+            ;;
+        -*)
+            echo "Unknown option: $arg" >&2
+            exit 1
+            ;;
+        *)
+            PORT="$arg"
+            ;;
+    esac
+done
+
 BOOTLOADER="$BUILD/bootloader.bin"
 PARTITIONS="$BUILD/partition-table.bin"
 APP="$BUILD/micropython.bin"
-PORT="${1:-auto}"
 
 # --- Validate ---
 if [ ! -f "$APP" ]; then
