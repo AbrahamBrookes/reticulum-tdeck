@@ -524,6 +524,9 @@ _STAR = _icon(("....#....", "....#....", "...###...", "#########", ".#######.",
 _ANTENNA = _icon((".#.......#.", "#..#...#..#", "#.#..#..#.#", "#.#.###.#.#",
                   "#..#.#.#..#", ".#...#...#.", ".....#.....", "....###....",
                   "...#.#.#...", "..#..#..#.."))
+_SD_CARD = _icon((".#####.", "#.###.#", "#.###.#", "#######",
+                  "#.....#", "#.....#", "#.....#", "#.....#",
+                  "#######"))
 # The header band's backbone glyphs: the WiFi fan (the link is up), and the
 # fan with a "!" badge (WiFi on, the backbone not there: dialing, no server,
 # no network). A crossed fan would mean "WiFi off" to anyone with a phone.
@@ -555,6 +558,33 @@ def band_slots(state, link, lora_online, rssi, snr):
     else:
         text = ""
     return _ANTENNA, text, (_WIFI_BANG if waiting else None)
+
+
+_SD_MOUNT_POINT = "/sd"
+_sd_cache_ms = -10000
+_sd_cache_val = (False, None)
+
+
+def get_sd_status(force=False):
+    global _sd_cache_ms, _sd_cache_val
+    now = time.ticks_ms()
+    if not force and time.ticks_diff(now, _sd_cache_ms) < 5000:
+        return _sd_cache_val
+    _sd_cache_ms = now
+    try:
+        st = os.statvfs(_SD_MOUNT_POINT)
+        bsize = st[2] if len(st) > 2 and st[2] else st[0]
+        free_b = st[3] if len(st) > 3 else 0
+        _sd_cache_val = (True, max(0, free_b * bsize) // (1024 * 1024))
+    except OSError:
+        _sd_cache_val = (False, None)
+    return _sd_cache_val
+
+
+def format_sd_badge(free_mb):
+    if free_mb is None:
+        return ""
+    return ("%.1fG" % (free_mb / 1024.0)) if free_mb >= 1024 else ("%dM" % free_mb)
 
 
 # The keyboard's mic key (Sym+0), for the DM footer's record hint.
@@ -1598,7 +1628,8 @@ class UI:
         ant = ic if ic is _ANTENNA else None
         fan = badge if ant else ic
         clock = _fmt_clock() if _clock_valid() else "--:--"
-        return bat, bars, clock, status, fan, ant, text, ann
+        sd_ok, sd_mb = get_sd_status()
+        return bat, bars, clock, status, fan, ant, text, ann, sd_ok, format_sd_badge(sd_mb)
 
     def audio_status_shown(self):
         """True once the navbar on the panel shows the current _audio_status.
@@ -1613,9 +1644,9 @@ class UI:
         announce flash packed leftwards from it; sending / RX / FAIL centred."""
         if _pro is not None:
             return _pro.draw_navbar(self)
-        bat, bl, clock, status, fan, ant, text, ann = self._nav_state()
+        bat, bl, clock, status, fan, ant, text, ann, sd_ok, sd_txt = self._nav_state()
         key = clock + status + text + bat + str(bl) + ("W" if fan is _WIFI else "B" if fan else "") \
-            + ("A" if ant else "") + (">" if ann else "")
+            + ("A" if ant else "") + (">" if ann else "") + ("S" + sd_txt if sd_ok else "")
         self._nav_status_drawn = status   # painted below, or already on the panel (same key)
         if self._cache[0] == key:
             return

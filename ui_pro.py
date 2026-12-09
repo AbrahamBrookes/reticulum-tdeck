@@ -350,7 +350,7 @@ def draw_navbar(ui):
     tft = ui.tft
     W = _u.SCREEN_W
     NAV_H = _u.NAV_H
-    bat, bl, clock, status, fan, ant, text, ann = ui._nav_state()
+    bat, bl, clock, status, fan, ant, text, ann, sd_ok, sd_txt = ui._nav_state()
     fail = text == "FAIL"
     mid = status[:18] or ("FAIL" if fail else "")
     mx = (W - len(mid) * SW) // 2
@@ -365,7 +365,13 @@ def draw_navbar(ui):
     if ant and fan and mid and mx + len(mid) * SW + 6 > ax:
         ant = None
         ax = fx
-    mid_key = ("W" if fan is _u._WIFI else "B" if fan else "") + ("A" if ant else "") + t + "|" + mid + "|" + clock + (">" if ann else "")
+    left_end = 4 * _u.CHAR_W + 5 * SW
+    sd_w = (_u._SD_CARD[0] + (2 + len(sd_txt) * SW if sd_txt else 0)) if sd_ok else 0
+    sx = ax - 6 - sd_w if sd_ok else ax
+    if sd_ok and (sx < left_end + 4 or (mid and mx + len(mid) * SW + 4 > sx)):
+        sd_ok = False
+        sx = ax
+    mid_key = ("W" if fan is _u._WIFI else "B" if fan else "") + ("A" if ant else "") + t + "|" + mid + "|" + clock + (">" if ann else "") + ("S" + sd_txt if sd_ok else "")
     if ui._cache[0] == '':
         ui._nav_bat_cache = ''
         ui._nav_mid_cache = ''
@@ -394,8 +400,12 @@ def draw_navbar(ui):
             ui._bitmap(ant, ax, (NAV_H - ant[1]) // 2, ink)
             if t:
                 _sd(ui, t, ax + ant[0] + 4, ny, ink, hb)
+        if sd_ok:
+            ui._bitmap(_u._SD_CARD, sx, (NAV_H - _u._SD_CARD[1]) // 2, ink)
+            if sd_txt:
+                _sd(ui, sd_txt, sx + _u._SD_CARD[0] + 2, ny, ink, hb)
         if ann and not status:
-            _sd(ui, ">>>", ax - 10 - 3 * SW, ny, ink, hb)
+            _sd(ui, ">>>", sx - 6 - 3 * SW, ny, ink, hb)
         if mid:
             _sd(ui, mid, mx, ny, ink, hb)
     ui._cache[0] = bat_key + mid_key
