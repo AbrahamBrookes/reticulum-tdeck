@@ -524,9 +524,28 @@ _STAR = _icon(("....#....", "....#....", "...###...", "#########", ".#######.",
 _ANTENNA = _icon((".#.......#.", "#..#...#..#", "#.#..#..#.#", "#.#.###.#.#",
                   "#..#.#.#..#", ".#...#...#.", ".....#.....", "....###....",
                   "...#.#.#...", "..#..#..#.."))
-_SD_CARD = _icon((".#####.", "#.###.#", "#.###.#", "#######",
-                  "#.....#", "#.....#", "#.....#", "#.....#",
-                  "#######"))
+_SD_EMPTY = _icon((
+    "####...",
+    "#...#..",
+    "#....#.",
+    "#.....#",
+    "#.....#",
+    "#.....#",
+    "#.....#",
+    "#.....#",
+    "#######",
+))
+_SD_FULL = _icon((
+    "####...",
+    "#####..",
+    "######.",
+    "#######",
+    "#######",
+    "#######",
+    "#######",
+    "#######",
+    "#######",
+))
 # The header band's backbone glyphs: the WiFi fan (the link is up), and the
 # fan with a "!" badge (WiFi on, the backbone not there: dialing, no server,
 # no network). A crossed fan would mean "WiFi off" to anyone with a phone.
@@ -561,9 +580,27 @@ def band_slots(state, link, lora_online, rssi, snr):
 
 
 _SD_MOUNT_POINT = "/sd"
+_sd_mounted_once = False
 _sd_cache_ms = -10000
 _sd_cache_val = (False, None)
 
+def _try_mount_sd():
+    global _sd_mounted_once
+    if _sd_mounted_once:
+        return
+    _sd_mounted_once = True
+    try:
+        import machine, vfs
+        sd = machine.SDCard(
+            slot=2,
+            sck=machine.Pin(36),
+            mosi=machine.Pin(33),
+            miso=machine.Pin(47),
+            cs=machine.Pin(48),
+        )
+        vfs.mount(sd, _SD_MOUNT_POINT)
+    except Exception:
+        pass
 
 def get_sd_status(force=False):
     global _sd_cache_ms, _sd_cache_val
@@ -571,6 +608,7 @@ def get_sd_status(force=False):
     if not force and time.ticks_diff(now, _sd_cache_ms) < 5000:
         return _sd_cache_val
     _sd_cache_ms = now
+    _try_mount_sd()
     try:
         st = os.statvfs(_SD_MOUNT_POINT)
         bsize = st[2] if len(st) > 2 and st[2] else st[0]
