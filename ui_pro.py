@@ -349,7 +349,7 @@ def draw_navbar(ui):
     tft = ui.tft
     W = _u.SCREEN_W
     NAV_H = _u.NAV_H
-    bat, bl, clock, status, fan, ant, text, ann, sd_ok, sd_txt = ui._nav_state()
+    bat, bl, clock, status, fan, ant, text, ann, sd_status, sd_txt = ui._nav_state()
     fail = text == "FAIL"
     mid = status[:18] or ("FAIL" if fail else "")
     mx = (W - len(mid) * SW) // 2
@@ -366,8 +366,8 @@ def draw_navbar(ui):
         ax = fx
 
     left_end = 4 * _u.CHAR_W + 5 * SW
-    sd_icon = _u._SD_FULL if sd_ok else _u._SD_EMPTY
-    sd_label = sd_txt if sd_ok else ""
+    sd_icon = _u._SD_FULL if sd_status == 1 else _u._SD_EMPTY if sd_status == 0 else _u._SD_ERROR
+    sd_label = sd_txt if sd_status == 1 else ""
     sd_w = sd_icon[0] + (2 + len(sd_label) * SW if sd_label else 0)
     sx = ax - 6 - sd_w
     if sx < left_end + 4 or (mid and mx + len(mid) * SW + 4 > sx):

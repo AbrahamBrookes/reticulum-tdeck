@@ -6,6 +6,7 @@ import time
 import gc
 import uasyncio as asyncio
 from machine import Pin
+from storage_manager import get_sd_status
 
 # Screen states
 STATE_NODES    = 0
@@ -546,6 +547,17 @@ _SD_FULL = _icon((
     "#######",
     "#######",
 ))
+_SD_ERROR = _icon((
+    "####...",
+    "#...#..",
+    "#..##..",
+    "#..##.#",
+    "#..##.#",
+    "#..##.#",
+    "#.....#",
+    "#..##.#",
+    "#######",
+))
 # The header band's backbone glyphs: the WiFi fan (the link is up), and the
 # fan with a "!" badge (WiFi on, the backbone not there: dialing, no server,
 # no network). A crossed fan would mean "WiFi off" to anyone with a phone.
@@ -578,45 +590,6 @@ def band_slots(state, link, lora_online, rssi, snr):
         text = ""
     return _ANTENNA, text, (_WIFI_BANG if waiting else None)
 
-
-_SD_MOUNT_POINT = "/sd"
-_sd_mounted_once = False
-_sd_cache_ms = -10000
-_sd_cache_val = (False, None)
-
-def _try_mount_sd():
-    global _sd_mounted_once
-    if _sd_mounted_once:
-        return
-    _sd_mounted_once = True
-    try:
-        import machine, vfs
-        sd = machine.SDCard(
-            slot=2,
-            sck=machine.Pin(36),
-            mosi=machine.Pin(33),
-            miso=machine.Pin(47),
-            cs=machine.Pin(48),
-        )
-        vfs.mount(sd, _SD_MOUNT_POINT)
-    except Exception:
-        pass
-
-def get_sd_status(force=False):
-    global _sd_cache_ms, _sd_cache_val
-    now = time.ticks_ms()
-    if not force and time.ticks_diff(now, _sd_cache_ms) < 5000:
-        return _sd_cache_val
-    _sd_cache_ms = now
-    _try_mount_sd()
-    try:
-        st = os.statvfs(_SD_MOUNT_POINT)
-        bsize = st[2] if len(st) > 2 and st[2] else st[0]
-        free_b = st[3] if len(st) > 3 else 0
-        _sd_cache_val = (True, max(0, free_b * bsize) // (1024 * 1024))
-    except OSError:
-        _sd_cache_val = (False, None)
-    return _sd_cache_val
 
 
 def format_sd_badge(free_mb):
@@ -1666,8 +1639,8 @@ class UI:
         ant = ic if ic is _ANTENNA else None
         fan = badge if ant else ic
         clock = _fmt_clock() if _clock_valid() else "--:--"
-        sd_ok, sd_mb = get_sd_status()
-        return bat, bars, clock, status, fan, ant, text, ann, sd_ok, format_sd_badge(sd_mb)
+        sd_status, sd_free_mb = get_sd_status()
+        return bat, bars, clock, status, fan, ant, text, ann, sd_status, format_sd_badge(sd_free_mb)
 
     def audio_status_shown(self):
         """True once the navbar on the panel shows the current _audio_status.
@@ -1682,9 +1655,9 @@ class UI:
         announce flash packed leftwards from it; sending / RX / FAIL centred."""
         if _pro is not None:
             return _pro.draw_navbar(self)
-        bat, bl, clock, status, fan, ant, text, ann, sd_ok, sd_txt = self._nav_state()
+        bat, bl, clock, status, fan, ant, text, ann, sd_status, sd_txt = self._nav_state()
         key = clock + status + text + bat + str(bl) + ("W" if fan is _WIFI else "B" if fan else "") \
-            + ("A" if ant else "") + (">" if ann else "") + ("S" + sd_txt if sd_ok else "")
+            + ("A" if ant else "") + (">" if ann else "") + ("S" + sd_txt if sd_status == 1 else "")
         self._nav_status_drawn = status   # painted below, or already on the panel (same key)
         if self._cache[0] == key:
             return
