@@ -91,7 +91,8 @@ def get_sd_status(force: bool = False):
 		bsize = st[0] if len(st) > 0 and st[0] else (st[2] if len(st) > 2 else 0)
 		bavail = st[4] if len(st) > 4 else (st[3] if len(st) > 3 else 0)
 		free_mb = max(0, bavail * bsize) // (1024 * 1024)
+		_sd_cache_val = (sd_mount_state, free_mb)
 	except OSError:
-		free_mb = None
+		_sd_cache_val = (sd_mount_state, None)
 
-	return (sd_mount_state, free_mb)
+	return _sd_cache_val
