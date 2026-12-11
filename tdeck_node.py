@@ -196,13 +196,16 @@ gc.collect()
 
 # --- Init GUI ---
 from ui import UI, TAB_MSG
+from storage_manager import StorageManager
+storage = StorageManager()
+storage.initialise()
 
 # trackball=board.HAS_TRACKBALL is load-bearing, not cosmetic: ui.py's trackball
 # block claims GPIO 0/1/2/3/15, and on the T-Deck Pro GPIO 3 is the SX1262 chip
 # select. Constructing the UI without it takes the radio's CS line away and the
 # radio then silently never works.
 gui = UI(tft, font, get_key, node_name=NODE_NAME,
-         trackball=board.HAS_TRACKBALL)
+         trackball=board.HAS_TRACKBALL, storage=storage)
 gui.set_backlight(board.bl)
 # Boards with no pointing device route their arrow keys into gui.nav_event().
 # Without this the Pro's arrows go nowhere.

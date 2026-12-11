@@ -6,7 +6,7 @@ import time
 import gc
 import uasyncio as asyncio
 from machine import Pin
-from storage_manager import get_sd_status
+from storage_manager import StorageManager
 
 # Screen states
 STATE_NODES    = 0
@@ -751,11 +751,12 @@ class _ShellFont:
 class UI:
 
     def __init__(self, tft, font, get_key_func, node_name="T-Deck",
-                 trackball=True):
+                 trackball=True, storage=None):
         self.tft = tft
         self.font = font
         self.get_key = get_key_func
         self.node_name = node_name
+        self.storage = storage
 
         # Panels that are written directly have nothing to push; an e-ink panel
         # does, and the cost is a ~700 ms refresh. So drawing never touches it
@@ -1614,7 +1615,6 @@ class UI:
         self.tft.fill_rect(SCREEN_W - 1, _bot - _L + 1, 1, _L, _cx)
 
     # --- Navbar ---
-
     def _nav_state(self):
         """What the header shows, for both boards: (battery text, bars 0-3,
         clock, status, fan, antenna, antenna text, announce flash). status is
@@ -1639,8 +1639,9 @@ class UI:
         ant = ic if ic is _ANTENNA else None
         fan = badge if ant else ic
         clock = _fmt_clock() if _clock_valid() else "--:--"
-        sd_status, sd_free_mb = get_sd_status()
-        return bat, bars, clock, status, fan, ant, text, ann, sd_status, format_sd_badge(sd_free_mb)
+        sd_status, sd_free_mb = self.storage.get_status() if self.storage else (0, None)
+        sd_text = format_sd_badge(sd_free_mb)
+        return bat, bars, clock, status, fan, ant, text, ann, sd_status, sd_text
 
     def audio_status_shown(self):
         """True once the navbar on the panel shows the current _audio_status.
