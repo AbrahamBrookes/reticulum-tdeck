@@ -341,16 +341,15 @@ def draw_node_list(ui):
         _scrollbar(ui)
     draw_toolbar(ui)
 
-
 def draw_navbar(ui):
-    """Battery left, the clock right with WiFi, LoRa and the announce flash
+    """Battery left, the clock right with WiFi, LoRa, SD and the announce flash
     packed leftwards from it, sending / RX / FAIL centred. Ink only. The
     battery and the middle keep separate caches so a voltage change does not
     repaint the middle on e-ink."""
     tft = ui.tft
     W = _u.SCREEN_W
     NAV_H = _u.NAV_H
-    bat, bl, clock, status, fan, ant, text, ann = ui._nav_state()
+    bat, bl, clock, status, fan, ant, text, ann, sd_status, sd_txt = ui._nav_state()
     fail = text == "FAIL"
     mid = status[:18] or ("FAIL" if fail else "")
     mx = (W - len(mid) * SW) // 2
@@ -365,12 +364,33 @@ def draw_navbar(ui):
     if ant and fan and mid and mx + len(mid) * SW + 6 > ax:
         ant = None
         ax = fx
-    mid_key = ("W" if fan is _u._WIFI else "B" if fan else "") + ("A" if ant else "") + t + "|" + mid + "|" + clock + (">" if ann else "")
+
+    left_end = 4 * _u.CHAR_W + 5 * SW
+    sd_icon = _u._SD_FULL if sd_status == 1 else _u._SD_EMPTY if sd_status == 0 else _u._SD_ERROR
+    sd_label = sd_txt if sd_status == 1 else ""
+    sd_w = sd_icon[0] + (2 + len(sd_label) * SW if sd_label else 0)
+    sx = ax - 6 - sd_w
+    if sx < left_end + 4 or (mid and mx + len(mid) * SW + 4 > sx):
+        sd_icon = None
+        sd_label = ""
+        sx = ax
+
+    sd_key = ("S1:" + sd_label) if (sd_icon is _u._SD_FULL) else ("S0" if sd_icon else "S-")
+    mid_key = (
+        ("W" if fan is _u._WIFI else "B" if fan else "")
+        + ("A" if ant else "")
+        + t
+        + "|"
+        + mid
+        + "|"
+        + clock
+        + (">" if ann else "")
+        + sd_key
+    )
     if ui._cache[0] == '':
         ui._nav_bat_cache = ''
         ui._nav_mid_cache = ''
         tft.fill_rect(0, 0, W, NAV_H, hb)
-    left_end = 4 * _u.CHAR_W + 5 * SW
     if ui._nav_bat_cache != bat_key:
         ui._nav_bat_cache = bat_key
         gr = ui.NEON_GREEN
@@ -394,13 +414,16 @@ def draw_navbar(ui):
             ui._bitmap(ant, ax, (NAV_H - ant[1]) // 2, ink)
             if t:
                 _sd(ui, t, ax + ant[0] + 4, ny, ink, hb)
+        if sd_icon:
+            ui._bitmap(sd_icon, sx, (NAV_H - sd_icon[1]) // 2, ink)
+            if sd_label:
+                _sd(ui, sd_label, sx + sd_icon[0] + 2, ny, ink, hb)
         if ann and not status:
-            _sd(ui, ">>>", ax - 10 - 3 * SW, ny, ink, hb)
+            _sd(ui, ">>>", sx - 6 - 3 * SW, ny, ink, hb)
         if mid:
             _sd(ui, mid, mx, ny, ink, hb)
     ui._cache[0] = bat_key + mid_key
     ui._nav_status_drawn = status        # see UI.audio_status_shown
-
 
 # --- the actions sheet ---------------------------------------------------------
 # A touch menu for the selected row. It adds nothing the keys cannot do: each
