@@ -124,6 +124,11 @@ for _v in ('_w', '_h', '_stride', '_r', '_n', '_logo_x', '_logo_y', '_txt', '_tx
 del _v
 gc.collect()
 
+# --- SD card (shared SPI bus; needs board up, must precede LoRa) ---
+from storage_manager import StorageManager
+storage = StorageManager()
+storage.initialise(board)
+
 # --- Init sound ---
 # A Sound instance is always constructed: it is inert until init() and the rest
 # of this file calls play_rx()/play_tx() unconditionally, which are no-ops while
@@ -202,7 +207,7 @@ from ui import UI, TAB_MSG
 # select. Constructing the UI without it takes the radio's CS line away and the
 # radio then silently never works.
 gui = UI(tft, font, get_key, node_name=NODE_NAME,
-         trackball=board.HAS_TRACKBALL)
+         trackball=board.HAS_TRACKBALL, storage=storage)
 gui.set_backlight(board.bl)
 # Boards with no pointing device route their arrow keys into gui.nav_event().
 # Without this the Pro's arrows go nowhere.
@@ -460,7 +465,62 @@ def _parse_attachments(fields):
 
     return image_data, audio_data, audio_codec_mode, markers
 
+_STATUS_NAMES = {1: "sending", 5: "sent", 2: "delivered", 3: "failed"}
+_STATUS_W = 11          # "delivered" + closing quote + comma
+_sd_rows = {}           # (peer_key, msg_id) -> (filename, offset of its status)
 
+
+def _status_region(name):
+    s = name + '",'
+    return s + " " * (_STATUS_W - len(s))
+
+
+def _stamp():
+    """UTC timestamp, or a note when the clock has not been set yet."""
+    t = time.localtime()
+    if t[0] >= 2024:
+        return "%04d-%02d-%02d %02d:%02d:%02dZ" % t[:6]
+    return "clock not set (%ds after boot)" % (time.ticks_ms() // 1000)
+
+
+def _save_message(peer_key, mine, text, mid=None):
+    """Append one human-readable line to the peer's log on the SD card."""
+    try:
+        import json
+        status = "sending" if mine else "received"
+        head = ('{"time": ' + json.dumps(_stamp())
+                + ', "direction": "' + ("sent" if mine else "received")
+                + '", "status": "')
+        peer = gui.peers.get(peer_key)
+        line = (head + _status_region(status)
+                + ' "peer_id": "' + peer_key.hex() + '"'
+                + ', "peer_name": ' + json.dumps((peer.get("name") if peer else None) or "unknown")
+                + ', "text": ' + json.dumps(text) + '}')
+        fname = peer_key.hex()[:8] + ".log"
+        start = storage.append_line(fname, line)
+        if mine and mid is not None and start is not None:
+            if len(_sd_rows) >= 50:                  # bound the table
+                _sd_rows.pop(next(iter(_sd_rows)))
+            _sd_rows[(peer_key, mid)] = (fname, start + len(head))
+    except Exception as e:
+        if DEBUG >= 1:
+            print("[SD] save error:", e)
+
+
+def _sd_update_status(peer_key, mid, st):
+    """Rewrite one sent message's status field on the SD card, in place."""
+    name = _STATUS_NAMES.get(st)
+    row = _sd_rows.get((peer_key, mid))
+    if name is None or row is None:
+        return
+    try:
+        storage.update_in_place(row[0], row[1], _status_region(name).encode())
+        if st in (2, 3):                             # final states
+            _sd_rows.pop((peer_key, mid), None)
+    except Exception as e:
+        if DEBUG >= 1:
+            print("[SD] status error:", e)
+            
 def on_message(message):
     """Incoming LXMF message handler."""
     try:
@@ -528,6 +588,10 @@ def _on_message_inner(message):
     # Add to chat under the GUI peer key
     gui.add_chat_message(peer_key, False, content, image=image_data,
                          audio=audio_data, audio_mode=audio_codec_mode)
+    
+	# Persist the message to storage
+    _save_message(peer_key, False, content)
+    
     if DEBUG >= 1:
         print("[RX] chat ok")
 
@@ -679,6 +743,8 @@ router.register_progress_callback(on_progress)
 def gui_send(dest_hash, text, msg_id=None):
     """Called by GUI when user sends a message."""
     import uasyncio as asyncio
+    # save sent message to SD card
+    _save_message(dest_hash, True, text, mid=msg_id)
     asyncio.create_task(_async_send(dest_hash, text, msg_id))
 
 
@@ -697,6 +763,7 @@ def _status_callbacks(dest_hash, msg_id, what="TX"):
     def _set(st):
         gui.update_message_status(dest_hash, msg_id, st)
         gui.dirty = True
+        _sd_update_status(dest_hash, msg_id, st)
 
     def sent(msg):
         _set(5)
@@ -2176,6 +2243,8 @@ async def _encode_and_send_voice(dest_hash, pcm_bytes):
         # green marker, and replayable to check what actually went out.
         msg_id = gui.add_chat_message(dest_hash, True, "[voice " + str(dur) + "s]",
                                        status=1, audio=c2_data, audio_mode=0)
+        # only saving that there was a voice message, not the voice contents itself
+        _save_message(dest_hash, True, "[voice " + str(dur) + "s]")
         _submit(dest_hash, msg_id, "[voice]", fields=fields,
                 method=LXMessage.DIRECT, what="Audio")
     except Exception as e:
@@ -2448,6 +2517,69 @@ async def _start_power():
     p.net_busy = _net_busy
     await power.loop(p)
 
+# --- Load saved chats from the SD card at boot ---
+
+_SAVED_STATUS = {"sending": 0, "sent": 5, "delivered": 2, "failed": 3, "received": 0}
+
+
+def _parse_time(s):
+    """'2026-12-14 10:32:05Z' -> epoch seconds; 0 for 'clock not set' lines."""
+    try:
+        return time.mktime((int(s[0:4]), int(s[5:7]), int(s[8:10]),
+                            int(s[11:13]), int(s[14:16]), int(s[17:19]), 0, 0))
+    except Exception:
+        return 0
+
+
+def _hydrate_from_sd():
+    """Rebuild the peer list and chat history from /sd/chat/*.log. Keeps the
+    last MAX_HISTORY messages per peer and the 60 most recently active peers.
+    Returns the number of chats loaded."""
+    if storage.mount_state != 1:
+        return 0
+    import os, json
+    from ui import MAX_HISTORY
+    d = "/sd/chat"
+    try:
+        files = [f for f in os.listdir(d) if f.endswith(".log")]
+    except OSError:
+        return 0
+    peers = {}
+    for fn in files:
+        try:
+            with open(d + "/" + fn) as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                        key = bytes.fromhex(r["peer_id"])
+                        mine = r["direction"] == "sent"
+                        ts = _parse_time(r.get("time", ""))
+                        entry = (mine, r["text"], ts, _SAVED_STATUS.get(r.get("status"), 0))
+                    except Exception:
+                        continue                  # torn or foreign line: skip it
+                    p = peers.get(key)
+                    if p is None:
+                        p = peers[key] = {"name": None, "last": 0, "tail": []}
+                    nm = r.get("peer_name")
+                    if nm and nm != "unknown":
+                        p["name"] = nm
+                    p["last"] = ts
+                    p["tail"].append(entry)
+                    if len(p["tail"]) > MAX_HISTORY:
+                        p["tail"].pop(0)
+        except Exception as e:
+            if DEBUG >= 1:
+                print("[SD] hydrate error in", fn, e)
+        gc.collect()
+    # Oldest activity first: each add_peer lands at the top, so the most
+    # recent chat ends up first in the list.
+    order = sorted(peers.items(), key=lambda kv: kv[1]["last"])[-60:]
+    for key, p in order:
+        gui.add_peer(key, p["name"], seen=p["last"])
+        gui.hydrate_chat(key, p["tail"])
+    gui._cursor_home()
+    return len(order)
+
 
 def main():
     import uasyncio as asyncio
@@ -2462,6 +2594,12 @@ def main():
 
     _auto_connect_wifi()
     gui.load_favorites()
+    try:
+        n = _hydrate_from_sd()
+        if DEBUG >= 1:
+            print("[SD] hydrated", n, "chats")
+    except Exception as e:
+        print("[SD] hydrate failed:", e)
     _retain_favourites()
     gui.on_favorite = _retain
 

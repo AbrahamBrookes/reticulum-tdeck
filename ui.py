@@ -6,6 +6,7 @@ import time
 import gc
 import uasyncio as asyncio
 from machine import Pin
+from storage_manager import StorageManager
 
 # Screen states
 STATE_NODES    = 0
@@ -524,6 +525,17 @@ _STAR = _icon(("....#....", "....#....", "...###...", "#########", ".#######.",
 _ANTENNA = _icon((".#.......#.", "#..#...#..#", "#.#..#..#.#", "#.#.###.#.#",
                   "#..#.#.#..#", ".#...#...#.", ".....#.....", "....###....",
                   "...#.#.#...", "..#..#..#.."))
+_SD_FULL = _icon((
+    "####...",
+    "#####..",
+    "######.",
+    "#######",
+    "#######",
+    "#######",
+    "#######",
+    "#######",
+    "#######",
+))
 # The header band's backbone glyphs: the WiFi fan (the link is up), and the
 # fan with a "!" badge (WiFi on, the backbone not there: dialing, no server,
 # no network). A crossed fan would mean "WiFi off" to anyone with a phone.
@@ -555,6 +567,13 @@ def band_slots(state, link, lora_online, rssi, snr):
     else:
         text = ""
     return _ANTENNA, text, (_WIFI_BANG if waiting else None)
+
+
+
+def format_sd_badge(free_mb):
+    if free_mb is None:
+        return ""
+    return ("%.1fG" % (free_mb / 1024.0)) if free_mb >= 1024 else ("%dM" % free_mb)
 
 
 # The keyboard's mic key (Sym+0), for the DM footer's record hint.
@@ -710,11 +729,12 @@ class _ShellFont:
 class UI:
 
     def __init__(self, tft, font, get_key_func, node_name="T-Deck",
-                 trackball=True):
+                 trackball=True, storage=None):
         self.tft = tft
         self.font = font
         self.get_key = get_key_func
         self.node_name = node_name
+        self.storage = storage
 
         # Panels that are written directly have nothing to push; an e-ink panel
         # does, and the cost is a ~700 ms refresh. So drawing never touches it
@@ -1573,7 +1593,6 @@ class UI:
         self.tft.fill_rect(SCREEN_W - 1, _bot - _L + 1, 1, _L, _cx)
 
     # --- Navbar ---
-
     def _nav_state(self):
         """What the header shows, for both boards: (battery text, bars 0-3,
         clock, status, fan, antenna, antenna text, announce flash). status is
@@ -1598,7 +1617,9 @@ class UI:
         ant = ic if ic is _ANTENNA else None
         fan = badge if ant else ic
         clock = _fmt_clock() if _clock_valid() else "--:--"
-        return bat, bars, clock, status, fan, ant, text, ann
+        sd_status, sd_free_mb = self.storage.get_status() if self.storage else (0, None)
+        sd_text = format_sd_badge(sd_free_mb)
+        return bat, bars, clock, status, fan, ant, text, ann, sd_status, sd_text
 
     def audio_status_shown(self):
         """True once the navbar on the panel shows the current _audio_status.
@@ -1613,9 +1634,9 @@ class UI:
         announce flash packed leftwards from it; sending / RX / FAIL centred."""
         if _pro is not None:
             return _pro.draw_navbar(self)
-        bat, bl, clock, status, fan, ant, text, ann = self._nav_state()
+        bat, bl, clock, status, fan, ant, text, ann, sd_status, sd_txt = self._nav_state()
         key = clock + status + text + bat + str(bl) + ("W" if fan is _WIFI else "B" if fan else "") \
-            + ("A" if ant else "") + (">" if ann else "")
+            + ("A" if ant else "") + (">" if ann else "") + ("S" + sd_txt if sd_status == 1 else "")
         self._nav_status_drawn = status   # painted below, or already on the panel (same key)
         if self._cache[0] == key:
             return
@@ -6201,7 +6222,21 @@ class UI:
             # the message is stored and shows when recording ends.
             self.dirty = True
         return mid
-
+    
+    def hydrate_chat(self, key, msgs):
+        """Load saved history for a peer from the SD card. msgs is
+        [(is_mine, text, ts, status), ...], oldest first. Counts no unread
+        and fires no callbacks. Saved lines go before anything already in
+        the chat, trimmed to MAX_HISTORY."""
+        rows = []
+        for m in msgs[-MAX_HISTORY:]:
+            rows.append((m[0], m[1], m[2], m[3], False, False, self._next_mid))
+            self._next_mid += 1
+        self.chat_history[key] = (rows + self.chat_history.get(key, []))[-MAX_HISTORY:]
+        if self._chat_lines_peer == key:
+            self._chat_lines_cache = None
+        self.dirty = True
+        
     def update_message_status(self, dest_hash, mid, status):
         """Update delivery status of a message, located by id: a long-running
         send outlives its row's position, and may outlive the row itself."""
